@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>CatVision AI</title>
+  <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.20.0/dist/tf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3"></script>
+  <style>
+    .fade-in {
+      animation: fadeIn 0.4s ease-out;
+    }
+
+    .pulse-dot {
+      animation: pulse 1.8s infinite;
+    }
+
+    .scan-line {
+      position: absolute;
+      left: 0;
+      right: 0;
+      height: 2px;
+      background: rgba(52, 211, 153, 0.8);
+      box-shadow: 0 0 12px rgba(52, 211, 153, 0.9);
+      animation: scan 2.2s linear infinite;
+      pointer-events: none;
+    }
+
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(8px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    @keyframes pulse {
+      0%, 100% { transform: scale(1); opacity: 1; }
+      50% { transform: scale(1.35); opacity: 0.55; }
+    }
+
+    @keyframes scan {
+      0% { top: 8%; }
+      100% { top: 88%; }
+    }
+  </style>
+</head>
+<body class="min-h-screen bg-zinc-950 text-zinc-100">
+  <main class="relative isolate min-h-screen overflow-hidden">
+    <div class="absolute inset-0 bg-[radial-gradient(circle_at_20%_20%,rgba(16,185,129,0.18),transparent_45%),radial-gradient(circle_at_80%_10%,rgba(34,211,238,0.14),transparent_40%)]"></div>
+
+    <section class="relative z-10 mx-auto flex min-h-screen w-full max-w-6xl flex-col px-4 py-8 sm:px-8 sm:py-10">
+      <header class="mb-8">
+        <p class="text-sm tracking-[0.24em] text-emerald-300/85">CATVISION AI</p>
+        <h1 class="mt-2 text-3xl font-semibold sm:text-5xl">Распознавание котиков с фото и камеры</h1>
+        <p class="mt-3 max-w-2xl text-zinc-300">
+          Модель COCO-SSD (TensorFlow.js) загружается из интернета и определяет, есть ли на кадре кот.
+          Работает полностью в браузере, без сервера и без PHP/TS/TSX.
+        </p>
+      </header>
+
+      <div class="grid flex-1 gap-6 lg:grid-cols-[1.2fr_0.8fr]">
+        <div class="space-y-4">
+          <div class="flex flex-wrap items-center gap-3">
+            <label for="fileInput" class="cursor-pointer rounded-lg bg-emerald-500 px-4 py-2.5 font-medium text-zinc-950 transition hover:bg-emerald-400">
+              Загрузить фото
+            </label>
+            <input id="fileInput" type="file" accept="image/*" class="hidden">
+
+            <button id="startCameraBtn" class="rounded-lg border border-zinc-700 px-4 py-2.5 transition hover:border-emerald-300 hover:text-emerald-200">
+              Включить камеру
+            </button>
+            <button id="stopCameraBtn" class="rounded-lg border border-zinc-700 px-4 py-2.5 transition hover:border-rose-300 hover:text-rose-200" disabled>
+              Остановить камеру
+            </button>
+          </div>
+
+          <div class="relative overflow-hidden rounded-xl border border-zinc-800 bg-black">
+            <video id="camera" class="hidden w-full" playsinline muted></video>
+            <img id="preview" class="hidden h-auto w-full" alt="Предпросмотр загруженного фото">
+            <canvas id="overlay" class="absolute inset-0 h-full w-full"></canvas>
+            <div id="scanLine" class="scan-line hidden"></div>
+            <div id="emptyState" class="flex min-h-[420px] items-center justify-center text-zinc-400">
+              Выберите фото или включите камеру
+            </div>
+          </div>
+        </div>
+
+        <aside class="space-y-5 border-l border-zinc-800 pl-4 sm:pl-6">
+          <div class="py-1">
+            <div class="flex items-center gap-2 text-sm text-zinc-300">
+              <span id="statusDot" class="pulse-dot h-2.5 w-2.5 rounded-full bg-amber-400"></span>
+              <span id="statusText">Загружаю модель...</span>
+            </div>
+          </div>
+
+          <div class="border-t border-zinc-800 pt-4">
+            <h2 class="text-lg font-medium">Результат</h2>
+            <p id="resultText" class="mt-2 text-zinc-200">Ожидаю изображение для анализа.</p>
+            <p id="hintText" class="mt-2 text-sm text-zinc-400">
+              Подсказка: лучше всего работают четкие фото, где кот занимает заметную часть кадра.
+            </p>
+          </div>
+
+          <div class="border-t border-zinc-800 pt-4 text-sm text-zinc-400">
+            Источник обучения модели: набор данных COCO (Common Objects in Context),
+            доступный онлайн через TensorFlow.js.
+          </div>
+        </aside>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const fileInput = document.getElementById('fileInput');
+    const startCameraBtn = document.getElementById('startCameraBtn');
+    const stopCameraBtn = document.getElementById('stopCameraBtn');
+    const camera = document.getElementById('camera');
+    const preview = document.getElementById('preview');
+    const overlay = document.getElementById('overlay');
+    const ctx = overlay.getContext('2d');
+    const emptyState = document.getElementById('emptyState');
+    const resultText = document.getElementById('resultText');
+    const statusDot = document.getElementById('statusDot');
+    const statusText = document.getElementById('statusText');
+    const scanLine = document.getElementById('scanLine');
+
+    let model = null;
+    let stream = null;
+    let cameraLoopId = null;
+
+    function setStatus(text, mode = 'loading') {
+      statusText.textContent = text;
+      statusDot.classList.remove('bg-amber-400', 'bg-emerald-400', 'bg-rose-400');
+
+      if (mode === 'ready') statusDot.classList.add('bg-emerald-400');
+      else if (mode === 'error') statusDot.classList.add('bg-rose-400');
+      else statusDot.classList.add('bg-amber-400');
+    }
+
+    function showResult(text) {
+      resultText.textContent = text;
+      resultText.classList.remove('fade-in');
+      void resultText.offsetWidth;
+      resultText.classList.add('fade-in');
+    }
+
+    function clearCanvas() {
+      ctx.clearRect(0, 0, overlay.width, overlay.height);
+    }
+
+    function resizeOverlayFor(element) {
+      overlay.width = element.videoWidth || element.naturalWidth || element.clientWidth;
+      overlay.height = element.videoHeight || element.naturalHeight || element.clientHeight;
+    }
+
+    function drawDetections(detections) {
+      clearCanvas();
+      ctx.lineWidth = 3;
+      ctx.font = '16px sans-serif';
+
+      detections.forEach((item) => {
+        const [x, y, width, height] = item.bbox;
+        const confidence = Math.round(item.score * 100);
+
+        ctx.strokeStyle = '#34d399';
+        ctx.fillStyle = '#34d399';
+        ctx.strokeRect(x, y, width, height);
+        ctx.fillText(`Котик ${confidence}%`, x + 4, Math.max(16, y - 8));
+      });
+    }
+
+    function detectCats(predictions) {
+      return predictions.filter((item) => item.class === 'cat' && item.score >= 0.4);
+    }
+
+    async function analyzeElement(element, sourceType) {
+      if (!model) return;
+
+      const predictions = await model.detect(element);
+      const cats = detectCats(predictions);
+
+      drawDetections(cats);
+
+      if (cats.length > 0) {
+        const best = Math.round(cats[0].score * 100);
+        showResult(`Найден котик (${best}% уверенности) через ${sourceType}.`);
+      } else {
+        showResult(`Котик не найден на ${sourceType}. Попробуйте другой ракурс или освещение.`);
+      }
+    }
+
+    async function handleFileUpload(event) {
+      stopCamera();
+
+      const file = event.target.files?.[0];
+      if (!file) return;
+
+      const objectUrl = URL.createObjectURL(file);
+      preview.src = objectUrl;
+      preview.classList.remove('hidden');
+      camera.classList.add('hidden');
+      scanLine.classList.add('hidden');
+      emptyState.classList.add('hidden');
+
+      await new Promise((resolve) => {
+        preview.onload = resolve;
+      });
+
+      resizeOverlayFor(preview);
+      await analyzeElement(preview, 'фото');
+
+      URL.revokeObjectURL(objectUrl);
+      fileInput.value = '';
+    }
+
+    function stopCamera() {
+      if (cameraLoopId) {
+        clearInterval(cameraLoopId);
+        cameraLoopId = null;
+      }
+
+      if (stream) {
+        stream.getTracks().forEach((track) => track.stop());
+        stream = null;
+      }
+
+      camera.srcObject = null;
+      startCameraBtn.disabled = false;
+      stopCameraBtn.disabled = true;
+      scanLine.classList.add('hidden');
+      clearCanvas();
+    }
+
+    async function startCamera() {
+      try {
+        if (!model) {
+          showResult('Модель еще загружается, подождите несколько секунд.');
+          return;
+        }
+
+        stopCamera();
+
+        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+        camera.srcObject = stream;
+        await camera.play();
+
+        preview.classList.add('hidden');
+        camera.classList.remove('hidden');
+        emptyState.classList.add('hidden');
+        scanLine.classList.remove('hidden');
+
+        resizeOverlayFor(camera);
+
+        startCameraBtn.disabled = true;
+        stopCameraBtn.disabled = false;
+
+        cameraLoopId = setInterval(async () => {
+          if (camera.readyState >= 2) {
+            resizeOverlayFor(camera);
+            await analyzeElement(camera, 'камеру');
+          }
+        }, 900);
+      } catch (error) {
+        console.error(error);
+        setStatus('Ошибка доступа к камере', 'error');
+        showResult('Не удалось запустить камеру. Проверьте разрешения браузера.');
+      }
+    }
+
+    async function initModel() {
+      try {
+        setStatus('Загружаю модель COCO-SSD...', 'loading');
+        model = await cocoSsd.load();
+        setStatus('Модель готова', 'ready');
+      } catch (error) {
+        console.error(error);
+        setStatus('Ошибка загрузки модели', 'error');
+        showResult('Не удалось загрузить модель. Проверьте подключение к интернету.');
+      }
+    }
+
+    fileInput.addEventListener('change', handleFileUpload);
+    startCameraBtn.addEventListener('click', startCamera);
+    stopCameraBtn.addEventListener('click', stopCamera);
+    window.addEventListener('beforeunload', stopCamera);
+
+    initModel();
+  </script>
+</body>
+</html>
